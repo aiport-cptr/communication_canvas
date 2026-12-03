@@ -105,7 +105,12 @@ final class AppViewModel: ObservableObject {
         do {
             switch format {
             case .json:
-                let data = sessionData ?? (try JSONEncoder().encode(session))
+                let data: Data
+                if let sessionData {
+                    data = sessionData
+                } else {
+                    data = try JSONEncoder().encode(session)
+                }
                 try data.write(to: url, options: .atomic)
             case .txt:
                 try TranscriptExport.plainText(session).write(to: url, atomically: true, encoding: .utf8)
