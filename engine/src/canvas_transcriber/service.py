@@ -1,0 +1,96 @@
+"""Newline-delimited JSON service used by the native macOS application."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from collections.abc import Callable
+from typing import Any
+
+from . import __version__
+from .gigaam_engine import GigaAMEngine
+
+Event = dict[str, Any]
+Emitter = Callable[[Event], None]
+
+
+class TranscriptionService:
+    def __init__(self, engine: GigaAMEngine | None = None) -> None:
+        self.engine = engine or GigaAMEngine(
+            model_name=os.environ.get("CANVAS_MODEL", "v4_rnnt"),
+            device=os.environ.get("CANVAS_DEVICE", "cpu"),
+            future_context_ms=int(os.environ.get("CANVAS_FUTURE_CONTEXT_MS", "320")),
+        )
+
+    def handle(self, request: dict[str, Any], emit: Emitter) -> bool:
+        command = request.get("command")
+        request_id = request.get("id")
+
+        def send(event_type: str, **payload: Any) -> None:
+            emit({"type": event_type, "id": request_id, **payload})
+
+        try:
+            if command == "ping":
+                send(
+                    "pong",
+                    version=__version__,
+                    model_loaded=self.engine.model_loaded,
+                )
+            elif command == "load_model":
+                send("status", message="Загрузка и инициализация GigaAM…")
+                send("model_ready", **self.engine.load())
+            elif command == "transcribe_file":
+                send("status", message="Расшифровываю файл…")
+                session = self.engine.transcribe_file(request["path"])
+                send("session", session=session.to_dict())
+            elif command == "start_stream":
+                self.engine.future_context_ms = int(
+                    request.get("future_context_ms", self.engine.future_context_ms)
+                )
+                source = request.get("source") or {"kind": "microphone"}
+                self.engine.start_stream(source)
+                send("stream_started", source=source)
+            elif command == "audio":
+                partial = self.engine.push_audio_base64(request["audio_base64"])
+                if partial["text"] or partial["words"]:
+                    send("partial", **partial)
+            elif command == "stop_stream":
+                send("status", message="Завершаю распознавание…")
+                session = self.engine.stop_stream()
+                send("session", session=session.to_dict())
+            elif command == "cancel_stream":
+                self.engine.cancel_stream()
+                send("stream_cancelled")
+            elif command == "shutdown":
+                send("bye")
+                return False
+            else:
+                raise ValueError(f"Unknown command: {command!r}")
+        except Exception as exc:  # the process must survive per-request errors
+            send("error", message=str(exc), error_type=type(exc).__name__)
+        return True
+
+
+def serve() -> None:
+    service = TranscriptionService()
+
+    def emit(event: Event) -> None:
+        sys.stdout.write(json.dumps(event, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+    emit({"type": "ready", "version": __version__})
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict):
+                raise ValueError("Request must be a JSON object")
+        except (json.JSONDecodeError, ValueError) as exc:
+            emit({"type": "error", "message": str(exc), "error_type": "BadRequest"})
+            continue
+        if not service.handle(request, emit):
+            break
+
+
+if __name__ == "__main__":
+    serve()
