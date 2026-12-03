@@ -181,8 +181,8 @@ final class SystemAudioCapture: NSObject, AudioCapturing, SCStreamOutput, SCStre
     }
 
     private static func pcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
-        guard let description = CMSampleBufferGetFormatDescription(sampleBuffer),
-              let format = AVAudioFormat(cmAudioFormatDescription: description) else { return nil }
+        guard let description = CMSampleBufferGetFormatDescription(sampleBuffer) else { return nil }
+        let format = AVAudioFormat(cmAudioFormatDescription: description)
         let frames = CMSampleBufferGetNumSamples(sampleBuffer)
         guard frames > 0,
               let buffer = AVAudioPCMBuffer(
