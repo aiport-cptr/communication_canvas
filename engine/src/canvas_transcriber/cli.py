@@ -11,8 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
+from .discussion import build_discussion_canvas, canvas_to_markdown
 from .gigaam_engine import GigaAMEngine
-from .models import TranscriptionSession, session_to_srt, session_to_txt
+from .models import TranscriptionSession, session_from_dict, session_to_srt, session_to_txt
 from .service import serve
 
 
@@ -83,12 +84,37 @@ def main() -> None:
     _add_common(stream_parser)
     _add_outputs(stream_parser)
 
+    canvas_parser = subparsers.add_parser(
+        "canvas", help="Build an evidence-linked discussion canvas from transcript JSON"
+    )
+    canvas_parser.add_argument("path", help="communication-canvas/transcript@1 JSON")
+    canvas_parser.add_argument("-o", "--output", help="Save discussion@1 JSON")
+    canvas_parser.add_argument("--markdown", help="Save human/agent-readable Markdown")
+    canvas_parser.add_argument("--backend", choices=("rules", "auto", "ollama"), default="auto")
+    canvas_parser.add_argument("--ollama-model", default=None, help="Local Ollama model tag")
+
     serve_parser = subparsers.add_parser("serve", help="Run the JSON-lines service")
     serve_parser.set_defaults(action="serve")
 
     args = parser.parse_args()
     if args.action == "serve":
         serve()
+        return
+    if args.action == "canvas":
+        payload = json.loads(Path(args.path).read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("Transcript JSON must contain an object")
+        canvas = build_discussion_canvas(
+            session_from_dict(payload),
+            backend=args.backend,
+            model=args.ollama_model,
+        )
+        if args.output:
+            canvas.save(args.output)
+        if args.markdown:
+            Path(args.markdown).write_text(canvas_to_markdown(canvas), encoding="utf-8")
+        if not (args.output or args.markdown):
+            print(canvas_to_markdown(canvas), end="")
         return
 
     engine = GigaAMEngine(args.model, args.device, args.context, args.cache)

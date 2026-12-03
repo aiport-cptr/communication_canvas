@@ -9,7 +9,9 @@ from collections.abc import Callable
 from typing import Any
 
 from . import __version__
+from .discussion import build_discussion_canvas, canvas_to_markdown
 from .gigaam_engine import GigaAMEngine
+from .models import TranscriptionSession, session_from_dict
 
 Event = dict[str, Any]
 Emitter = Callable[[Event], None]
@@ -22,6 +24,7 @@ class TranscriptionService:
             device=os.environ.get("CANVAS_DEVICE", "cpu"),
             future_context_ms=int(os.environ.get("CANVAS_FUTURE_CONTEXT_MS", "320")),
         )
+        self.last_session: TranscriptionSession | None = None
 
     def handle(self, request: dict[str, Any], emit: Emitter) -> bool:
         command = request.get("command")
@@ -43,6 +46,7 @@ class TranscriptionService:
             elif command == "transcribe_file":
                 send("status", message="Расшифровываю файл…")
                 session = self.engine.transcribe_file(request["path"])
+                self.last_session = session
                 send("session", session=session.to_dict())
             elif command == "start_stream":
                 context = int(
@@ -61,7 +65,26 @@ class TranscriptionService:
             elif command == "stop_stream":
                 send("status", message="Завершаю распознавание…")
                 session = self.engine.stop_stream()
+                self.last_session = session
                 send("session", session=session.to_dict())
+            elif command == "build_canvas":
+                raw_session = request.get("session")
+                if raw_session is not None:
+                    if not isinstance(raw_session, dict):
+                        raise ValueError("session must be a JSON object")
+                    session = session_from_dict(raw_session)
+                    self.last_session = session
+                elif self.last_session is not None:
+                    session = self.last_session
+                else:
+                    raise ValueError("No completed transcript is available for canvas analysis")
+                send("status", message="Строю доказательное полотно обсуждения…")
+                canvas = build_discussion_canvas(
+                    session,
+                    backend=str(request.get("backend", "auto")),
+                    model=request.get("model"),
+                )
+                send("canvas", canvas=canvas.to_dict(), markdown=canvas_to_markdown(canvas))
             elif command == "cancel_stream":
                 self.engine.cancel_stream()
                 send("stream_cancelled")

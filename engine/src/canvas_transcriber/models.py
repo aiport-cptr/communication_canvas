@@ -60,6 +60,43 @@ class TranscriptionSession:
         )
 
 
+def session_from_dict(payload: dict[str, Any]) -> TranscriptionSession:
+    """Restore a session received over the local protocol without mutating it."""
+    if payload.get("schema") != SCHEMA_VERSION:
+        raise ValueError(f"Unsupported transcript schema: {payload.get('schema')!r}")
+    segments = []
+    for raw_segment in payload.get("segments", []):
+        segments.append(
+            Segment(
+                text=str(raw_segment.get("text", "")),
+                start=float(raw_segment.get("start", 0.0)),
+                end=float(raw_segment.get("end", 0.0)),
+                words=[
+                    Word(
+                        text=str(word.get("text", "")),
+                        start=float(word.get("start", 0.0)),
+                        end=float(word.get("end", 0.0)),
+                    )
+                    for word in raw_segment.get("words", [])
+                ],
+                status=str(raw_segment.get("status", "final")),
+            )
+        )
+    return TranscriptionSession(
+        id=str(payload["id"]),
+        source=dict(payload.get("source", {})),
+        model=str(payload.get("model", "unknown")),
+        language=str(payload.get("language", "ru")),
+        created_at=str(payload.get("created_at", utc_now())),
+        sample_rate=int(payload.get("sample_rate", 16_000)),
+        status=str(payload.get("status", "final")),
+        text=str(payload.get("text", "")),
+        duration=float(payload.get("duration", 0.0)),
+        segments=segments,
+        metadata=dict(payload.get("metadata", {})),
+    )
+
+
 def words_from_raw(raw_words: Iterable[Any] | None) -> list[Word]:
     result: list[Word] = []
     for item in raw_words or []:

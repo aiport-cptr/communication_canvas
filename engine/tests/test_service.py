@@ -54,6 +54,13 @@ def test_ping_load_and_stream_lifecycle():
 
     events, _ = collect(service, {"command": "stop_stream"})
     assert events[-1]["session"]["text"] == "Привет"
+    session_id = events[-1]["session"]["id"]
+
+    events, _ = collect(service, {"command": "build_canvas", "backend": "rules"})
+    assert [event["type"] for event in events] == ["status", "canvas"]
+    assert events[-1]["canvas"]["schema"] == "communication-canvas/discussion@1"
+    assert events[-1]["canvas"]["transcript_id"] == session_id
+    assert "# Полотно обсуждения" in events[-1]["markdown"]
 
 
 def test_request_errors_do_not_stop_service():

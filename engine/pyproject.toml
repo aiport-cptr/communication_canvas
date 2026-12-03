@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "communication-canvas-engine"
-version = "0.1.0"
-description = "Local GigaAM transcription engine for Communication Canvas"
+version = "0.2.0"
+description = "Local GigaAM transcription and evidence-linked discussion canvas"
 requires-python = ">=3.10,<3.14"
 dependencies = [
   "numpy>=2.0,<3.0",
