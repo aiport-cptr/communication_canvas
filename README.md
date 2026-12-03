@@ -75,7 +75,6 @@ JSON имеет схему `communication-canvas/transcript@1`:
 ```text
 engine/                 Python-движок GigaAM, CLI, JSON-протокол и тесты
 macos/                  Нативное SwiftUI-приложение и скрипты сборки
-.github/workflows/      Проверка Python-тестов и компиляции macOS
 ```
 
 ## Проверка
