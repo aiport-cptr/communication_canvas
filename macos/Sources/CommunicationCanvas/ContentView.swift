@@ -9,7 +9,7 @@ struct ContentView: View {
             Divider()
             controls
             Divider()
-            transcriptView
+            workspaceView
             Divider()
             footer
         }
@@ -26,7 +26,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Communication Canvas")
                     .font(.title2.weight(.semibold))
-                Text("Локальная расшифровка · GigaAM v4")
+                Text("Локальная расшифровка и полотно · GigaAM v4")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -87,6 +87,15 @@ struct ContentView: View {
                 }
                 .disabled(!model.modelReady || model.isBusy || model.isRecording)
 
+                if model.currentSession != nil {
+                    Button {
+                        model.buildCanvas()
+                    } label: {
+                        Label("Построить полотно", systemImage: "list.bullet.indent")
+                    }
+                    .disabled(model.isBusy || model.isRecording)
+                }
+
                 Text("WAV, MP3, M4A, FLAC, OGG, MP4, MOV и другие форматы через FFmpeg")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -96,51 +105,91 @@ struct ContentView: View {
         .padding(.vertical, 16)
     }
 
-    private var transcriptView: some View {
+    private var workspaceView: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Расшифровка")
-                    .font(.headline)
+                Picker("Рабочая область", selection: $model.workspaceTab) {
+                    ForEach(AppViewModel.WorkspaceTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 280)
+
                 Spacer()
-                if model.currentSession != nil {
+                if model.workspaceTab == .transcript, model.currentSession != nil {
                     Button("JSON") { model.export(.json) }
                     Button("TXT") { model.export(.txt) }
                     Button("SRT") { model.export(.srt) }
+                } else if model.workspaceTab == .canvas, model.hasCanvas {
+                    Button("Markdown") { model.exportCanvas(.markdown) }
+                    Button("JSON") { model.exportCanvas(.json) }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if model.transcript.isEmpty {
-                            Text(model.modelReady
-                                 ? "Выберите источник и начните запись или загрузите файл. Речь появится здесь по мере распознавания."
-                                 : "Инициализируется локальная модель. Это может занять несколько минут при первом запуске.")
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 8)
-                        } else {
-                            Text(model.transcript)
-                                .font(.system(size: 17))
-                                .lineSpacing(6)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 20)
-                }
-                .onChange(of: model.transcript) { _ in
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
-                }
+            if model.workspaceTab == .transcript {
+                transcriptContent
+            } else {
+                canvasContent
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var transcriptContent: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if model.transcript.isEmpty {
+                        Text(model.modelReady
+                             ? "Выберите источник и начните запись или загрузите файл. Речь появится здесь по мере распознавания."
+                             : "Инициализируется локальная модель. Это может занять несколько минут при первом запуске.")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 8)
+                    } else {
+                        Text(model.transcript)
+                            .font(.system(size: 17))
+                            .lineSpacing(6)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+            }
+            .onChange(of: model.transcript) { _ in
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    private var canvasContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if model.hasCanvas {
+                    Text(model.canvasMarkdown)
+                        .font(.system(size: 15))
+                        .lineSpacing(5)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Label("Полотно ещё не построено", systemImage: "list.bullet.indent")
+                        .font(.headline)
+                    Text("После расшифровки нажмите «Построить полотно». Отчёт покажет темы, решения, вопросы, действия, переходы и интерпретации агентов со ссылками на исходные сегменты.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var footer: some View {
@@ -151,7 +200,7 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
             Spacer()
-            Text("Аудио не отправляется в облако")
+            Text("Аудио и анализ остаются на Mac")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

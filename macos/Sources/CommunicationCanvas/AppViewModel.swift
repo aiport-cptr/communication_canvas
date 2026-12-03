@@ -29,6 +29,18 @@ final class AppViewModel: ObservableObject {
         case json, txt, srt
     }
 
+    enum CanvasExportFormat {
+        case json, markdown
+    }
+
+    enum WorkspaceTab: String, CaseIterable, Identifiable {
+        case transcript
+        case canvas
+
+        var id: String { rawValue }
+        var title: String { self == .transcript ? "Расшифровка" : "Полотно" }
+    }
+
     @Published var transcript = ""
     @Published var status = "Запускаю локальный движок…"
     @Published var isBusy = true
@@ -38,12 +50,17 @@ final class AppViewModel: ObservableObject {
     @Published var futureContext = 320
     @Published var elapsed: Double = 0
     @Published var currentSession: TranscriptSession?
+    @Published var canvasMarkdown = ""
+    @Published var workspaceTab: WorkspaceTab = .transcript
 
     private let backend = LocalBackend()
     private let chunker = PCMChunker()
     private var capture: AudioCapturing?
     private var sessionData: Data?
+    private var canvasData: Data?
     private var didStart = false
+
+    var hasCanvas: Bool { canvasData != nil }
 
     init() {
         backend.onEvent = { [weak self] event in
@@ -73,6 +90,13 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func buildCanvas() {
+        guard currentSession != nil, !isBusy, !isRecording else { return }
+        isBusy = true
+        status = "Строю полотно обсуждения…"
+        backend.send(["command": "build_canvas", "backend": "auto"])
+    }
+
     func chooseAndTranscribeFile() {
         guard modelReady, !isBusy, !isRecording else { return }
         let panel = NSOpenPanel()
@@ -85,6 +109,7 @@ final class AppViewModel: ObservableObject {
         elapsed = 0
         currentSession = nil
         sessionData = nil
+        clearCanvas()
         isBusy = true
         status = "Расшифровываю \(url.lastPathComponent)…"
         backend.send(["command": "transcribe_file", "path": url.path])
@@ -123,6 +148,26 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func exportCanvas(_ format: CanvasExportFormat) {
+        guard let canvasData else { return }
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        let extensionName = format == .json ? "json" : "md"
+        panel.nameFieldStringValue = "Полотно обсуждения.\(extensionName)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            switch format {
+            case .json:
+                try canvasData.write(to: url, options: .atomic)
+            case .markdown:
+                try canvasMarkdown.write(to: url, atomically: true, encoding: .utf8)
+            }
+            status = "Полотно сохранено: \(url.lastPathComponent)"
+        } catch {
+            fail("Не удалось сохранить полотно: \(error.localizedDescription)")
+        }
+    }
+
     func shutdown() {
         backend.stop()
     }
@@ -137,6 +182,7 @@ final class AppViewModel: ObservableObject {
         elapsed = 0
         currentSession = nil
         sessionData = nil
+        clearCanvas()
         isBusy = true
         status = "Запрашиваю доступ к звуку…"
         chunker.reset()
@@ -212,6 +258,8 @@ final class AppViewModel: ObservableObject {
             if let seconds = event["received_seconds"] as? Double { elapsed = seconds }
         case "session":
             receiveSession(event["session"])
+        case "canvas":
+            receiveCanvas(event["canvas"], markdown: event["markdown"] as? String)
         case "error":
             fail((event["message"] as? String) ?? "Неизвестная ошибка локального движка")
         case "stream_cancelled", "pong", "bye":
@@ -241,6 +289,26 @@ final class AppViewModel: ObservableObject {
         } catch {
             fail("Не удалось разобрать результат: \(error.localizedDescription)")
         }
+    }
+
+    private func receiveCanvas(_ value: Any?, markdown: String?) {
+        guard let value,
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) else {
+            fail("Не удалось прочитать полотно обсуждения")
+            return
+        }
+        canvasData = data
+        canvasMarkdown = markdown ?? String(decoding: data, as: UTF8.self)
+        isBusy = false
+        isRecording = false
+        workspaceTab = .canvas
+        status = "Полотно построено · выводы связаны с исходными сегментами"
+    }
+
+    private func clearCanvas() {
+        canvasData = nil
+        canvasMarkdown = ""
+        workspaceTab = .transcript
     }
 
     private func fail(_ message: String) {
