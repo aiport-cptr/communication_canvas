@@ -7,7 +7,7 @@ if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
   exit 1
 fi
 
-APP="$("$ROOT/macos/Scripts/package.sh" | tail -n 1)"
+APP="$(bash "$ROOT/macos/Scripts/package.sh" | tail -n 1)"
 export CANVAS_PYTHON="$ROOT/.venv/bin/python"
 export CANVAS_ENGINE_ROOT="$ROOT/engine"
 export PYTHONUNBUFFERED=1

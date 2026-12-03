@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Combine
 import Foundation
 
 @MainActor
@@ -238,9 +239,16 @@ final class AppViewModel: ObservableObject {
     }
 
     private func fail(_ message: String) {
+        if let activeCapture = capture {
+            capture = nil
+            Task { await activeCapture.stop() }
+        }
         status = message
         isBusy = false
         isRecording = false
+        if !backend.isRunning {
+            modelReady = false
+        }
     }
 
     private func requestMicrophoneAccess() async -> Bool {

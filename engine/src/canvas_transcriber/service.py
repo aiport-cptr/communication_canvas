@@ -45,9 +45,12 @@ class TranscriptionService:
                 session = self.engine.transcribe_file(request["path"])
                 send("session", session=session.to_dict())
             elif command == "start_stream":
-                self.engine.future_context_ms = int(
+                context = int(
                     request.get("future_context_ms", self.engine.future_context_ms)
                 )
+                if context not in (160, 320, 640):
+                    raise ValueError("future_context_ms must be 160, 320, or 640")
+                self.engine.future_context_ms = context
                 source = request.get("source") or {"kind": "microphone"}
                 self.engine.start_stream(source)
                 send("stream_started", source=source)
