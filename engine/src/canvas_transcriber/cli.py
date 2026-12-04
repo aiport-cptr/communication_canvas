@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -13,7 +12,12 @@ import numpy as np
 
 from .discussion import build_discussion_canvas, canvas_to_markdown
 from .gigaam_engine import GigaAMEngine
-from .models import TranscriptionSession, session_from_dict, session_to_srt, session_to_txt
+from .models import (
+    TranscriptionSession,
+    session_from_dict,
+    session_to_srt,
+    session_to_txt,
+)
 from .service import serve
 
 

@@ -72,6 +72,7 @@ class DiscussionCanvas:
     summary: str
     analyzer: dict[str, Any]
     segments: list[dict[str, Any]]
+    speakers: list[dict[str, str]] = field(default_factory=list)
     topics: list[dict[str, Any]] = field(default_factory=list)
     items: list[dict[str, Any]] = field(default_factory=list)
     transitions: list[dict[str, Any]] = field(default_factory=list)
@@ -142,6 +143,7 @@ def _shorten(text: str, limit: int = 280) -> str:
 
 
 def _segment_records(session: TranscriptionSession) -> list[dict[str, Any]]:
+    names = {speaker.id: speaker.name for speaker in session.speakers}
     if session.segments:
         return [
             {
@@ -150,6 +152,12 @@ def _segment_records(session: TranscriptionSession) -> list[dict[str, Any]]:
                 "start": max(0.0, segment.start),
                 "end": max(segment.start, segment.end),
                 "text": segment.text.strip(),
+                "speaker_id": segment.speaker_id,
+                "speaker_name": (
+                    names.get(segment.speaker_id, segment.speaker_id)
+                    if segment.speaker_id is not None
+                    else None
+                ),
             }
             for index, segment in enumerate(session.segments, start=1)
             if segment.text.strip()
@@ -161,6 +169,8 @@ def _segment_records(session: TranscriptionSession) -> list[dict[str, Any]]:
             "start": 0.0,
             "end": max(0.0, session.duration),
             "text": session.text.strip(),
+            "speaker_id": None,
+            "speaker_name": None,
         }]
     return []
 
@@ -247,6 +257,8 @@ def _evidence(segment: dict[str, Any]) -> dict[str, Any]:
         "start": segment["start"],
         "end": segment["end"],
         "text": segment["text"],
+        "speaker_id": segment.get("speaker_id"),
+        "speaker_name": segment.get("speaker_name"),
     }
 
 
@@ -332,28 +344,33 @@ def _build_interpretations(
             )),
             "confidence": 0.8,
         })
-    facilitator_observations.append({
-        "statement": f"Требуют дальнейшей работы вопросов: {len(open_questions)}; действий: {len(open_actions)}.",
-        "evidence_segment_ids": list(dict.fromkeys(
-            evidence["segment_id"]
-            for item in open_questions + open_actions
-            for evidence in item["evidence"]
-        )),
-        "confidence": 0.7,
-    })
+    if open_actions:
+        facilitator_observations.append({
+            "statement": f"Остаются открытые действия: {len(open_actions)}; ответственные и сроки не выдумываются.",
+            "evidence_segment_ids": list(dict.fromkeys(
+                evidence["segment_id"] for item in open_actions for evidence in item["evidence"]
+            )),
+            "confidence": 0.72,
+        })
 
-    continuity_observations = [{
-        "statement": f"Обнаружено переходов между ветками: {len(transitions)}; незавершённых тем: {len(unresolved)}.",
-        "evidence_segment_ids": list(dict.fromkeys(
-            [transition["segment_id"] for transition in transitions]
-            + [segment_id for topic in unresolved for segment_id in topic["segment_ids"]]
-        )),
-        "confidence": 0.68,
-    }]
+    continuity_observations = []
+    if unresolved or open_questions:
+        continuity_observations.append({
+            "statement": (
+                f"Незавершённых тем: {len(unresolved)}; открытых вопросов: {len(open_questions)}. "
+                "Это повод проверить исходные реплики, а не доказательство отсутствия устной договорённости."
+            ),
+            "evidence_segment_ids": list(dict.fromkeys(
+                segment_id
+                for topic in unresolved
+                for segment_id in topic["segment_ids"]
+            )),
+            "confidence": 0.66,
+        })
     returns = [transition for transition in transitions if transition["kind"] == "return"]
     if returns:
         continuity_observations.append({
-            "statement": f"Явных возвратов к ранее открытым веткам: {len(returns)}.",
+            "statement": f"Обнаружены явные возвраты к ранее затронутым веткам: {len(returns)}.",
             "evidence_segment_ids": [transition["segment_id"] for transition in returns],
             "confidence": 0.82,
         })
@@ -390,7 +407,7 @@ def _build_interpretations(
     ]
 
 
-def _build_awareness_board(units: list[_Unit]) -> dict[str, Any]:
+def _build_awareness_board(units: list[_Unit], *, has_speakers: bool) -> dict[str, Any]:
     hypotheses = []
     for index, unit in enumerate(units, start=1):
         if not _GAP_RE.search(unit.text):
@@ -412,7 +429,12 @@ def _build_awareness_board(units: list[_Unit]) -> dict[str, Any]:
     return {
         "scope": "discussion_not_individual_minds",
         "limitations": [
-            "Без диаризации реплики нельзя достоверно связать с конкретными участниками.",
+            *([] if has_speakers else [
+                "Без диаризации реплики нельзя достоверно связать с конкретными участниками."
+            ]),
+            *([
+                "Автоматические метки спикеров — оценка модели; спорные реплики нужно сверять со звуком."
+            ] if has_speakers else []),
             "Гипотезы строятся только по явным текстовым маркерам и не описывают скрытые мысли или эмоции.",
         ],
         "hypotheses": hypotheses,
@@ -497,16 +519,19 @@ def build_rule_canvas(session: TranscriptionSession) -> DiscussionCanvas:
     canvas = DiscussionCanvas(
         transcript_id=session.id,
         summary=summary,
-        analyzer={"backend": "rules", "model": None, "version": "0.2.0"},
+        analyzer={"backend": "rules", "model": None, "version": "0.3.0"},
         segments=segments,
+        speakers=[{"id": speaker.id, "name": speaker.name} for speaker in session.speakers],
         topics=topics,
         items=items,
         transitions=transitions,
         interpretations=_build_interpretations(topics, items, transitions),
-        awareness_board=_build_awareness_board(units),
+        awareness_board=_build_awareness_board(units, has_speakers=bool(session.speakers)),
         warnings=[
             "Базовый разбор использует языковые маркеры и лексическую близость; смысловые границы тем требуют проверки.",
-            "Говорящие не разделены: полотно описывает обсуждение целиком, а не позиции отдельных участников.",
+            *([] if session.speakers else [
+                "Говорящие не разделены: полотно описывает обсуждение целиком, а не позиции отдельных участников."
+            ]),
         ],
     )
     canvas.validate()
@@ -597,11 +622,12 @@ def canvas_to_markdown(canvas: DiscussionCanvas) -> str:
     for item in canvas.items:
         evidence = item["evidence"][0]
         resolution = f"; ответ: `{item['resolution_segment_id']}`" if item.get("resolution_segment_id") else ""
+        speaker = f"; говорящий: {evidence['speaker_name']}" if evidence.get("speaker_name") else ""
         lines.append(
             f"- **{kind_labels.get(item['kind'], item['kind'])} · "
             f"{status_labels.get(item['status'], item['status'])}** "
             f"(`{item['id']}`, `{item['topic_id']}`, `{evidence['segment_id']}` "
-            f"{_clock(evidence['start'])}–{_clock(evidence['end'])}{resolution}): {item['text']}"
+            f"{_clock(evidence['start'])}–{_clock(evidence['end'])}{resolution}{speaker}): {item['text']}"
         )
     lines.append("")
 

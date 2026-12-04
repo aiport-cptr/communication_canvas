@@ -5,16 +5,23 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 SCHEMA_VERSION = "communication-canvas/transcript@1"
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+@dataclass(slots=True)
+class Speaker:
+    id: str
+    name: str
 
 
 @dataclass(slots=True)
@@ -22,6 +29,7 @@ class Word:
     text: str
     start: float
     end: float
+    speaker_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -31,6 +39,7 @@ class Segment:
     end: float
     words: list[Word] = field(default_factory=list)
     status: str = "final"
+    speaker_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -46,6 +55,8 @@ class TranscriptionSession:
     text: str = ""
     duration: float = 0.0
     segments: list[Segment] = field(default_factory=list)
+    speakers: list[Speaker] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -76,10 +87,18 @@ def session_from_dict(payload: dict[str, Any]) -> TranscriptionSession:
                         text=str(word.get("text", "")),
                         start=float(word.get("start", 0.0)),
                         end=float(word.get("end", 0.0)),
+                        speaker_id=(
+                            str(word["speaker_id"]) if word.get("speaker_id") is not None else None
+                        ),
                     )
                     for word in raw_segment.get("words", [])
                 ],
                 status=str(raw_segment.get("status", "final")),
+                speaker_id=(
+                    str(raw_segment["speaker_id"])
+                    if raw_segment.get("speaker_id") is not None
+                    else None
+                ),
             )
         )
     return TranscriptionSession(
@@ -93,6 +112,11 @@ def session_from_dict(payload: dict[str, Any]) -> TranscriptionSession:
         text=str(payload.get("text", "")),
         duration=float(payload.get("duration", 0.0)),
         segments=segments,
+        speakers=[
+            Speaker(id=str(speaker["id"]), name=str(speaker.get("name", speaker["id"])))
+            for speaker in payload.get("speakers", [])
+        ],
+        warnings=[str(warning) for warning in payload.get("warnings", [])],
         metadata=dict(payload.get("metadata", {})),
     )
 
@@ -159,6 +183,17 @@ def caption_segments(
     return segments or [Segment(text=text.strip(), start=0.0, end=duration)]
 
 
+def speaker_names(session: TranscriptionSession) -> dict[str, str]:
+    return {speaker.id: speaker.name for speaker in session.speakers}
+
+
+def _with_speaker(session: TranscriptionSession, segment: Segment, text: str) -> str:
+    if segment.speaker_id is None:
+        return text
+    name = speaker_names(session).get(segment.speaker_id, segment.speaker_id)
+    return f"{name}: {text}"
+
+
 def format_srt_time(seconds: float) -> str:
     milliseconds = max(0, round(seconds * 1000))
     hours, milliseconds = divmod(milliseconds, 3_600_000)
@@ -174,18 +209,22 @@ def session_to_srt(session: TranscriptionSession) -> str:
             continue
         blocks.append(
             f"{index}\n{format_srt_time(segment.start)} --> "
-            f"{format_srt_time(segment.end)}\n{segment.text.strip()}"
+            f"{format_srt_time(segment.end)}\n"
+            f"{_with_speaker(session, segment, segment.text.strip())}"
         )
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
 def session_to_txt(session: TranscriptionSession, timestamps: bool = False) -> str:
-    if not timestamps:
+    if not timestamps and not session.speakers:
         return session.text.strip() + "\n"
     lines = []
     for segment in session.segments:
-        lines.append(
-            f"[{format_srt_time(segment.start)[:-4]} → "
-            f"{format_srt_time(segment.end)[:-4]}] {segment.text.strip()}"
-        )
+        text = _with_speaker(session, segment, segment.text.strip())
+        if timestamps:
+            text = (
+                f"[{format_srt_time(segment.start)[:-4]} → "
+                f"{format_srt_time(segment.end)[:-4]}] {text}"
+            )
+        lines.append(text)
     return "\n".join(lines) + ("\n" if lines else "")
