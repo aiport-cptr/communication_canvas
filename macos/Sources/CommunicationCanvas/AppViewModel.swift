@@ -44,6 +44,7 @@ final class AppViewModel: ObservableObject {
     @Published var transcript = ""
     @Published var status = "Запускаю локальный движок…"
     @Published var isBusy = true
+    @Published private(set) var busyStartedAt: Date? = Date()
     @Published var isRecording = false
     @Published var modelReady = false
     @Published var selectedSource: CaptureSource = .microphone
@@ -92,7 +93,7 @@ final class AppViewModel: ObservableObject {
 
     func buildCanvas() {
         guard currentSession != nil, !isBusy, !isRecording else { return }
-        isBusy = true
+        beginBusy()
         status = "Строю полотно обсуждения…"
         backend.send(["command": "build_canvas", "backend": "auto"])
     }
@@ -110,7 +111,7 @@ final class AppViewModel: ObservableObject {
         currentSession = nil
         sessionData = nil
         clearCanvas()
-        isBusy = true
+        beginBusy()
         status = "Расшифровываю \(url.lastPathComponent)…"
         backend.send(["command": "transcribe_file", "path": url.path])
     }
@@ -183,7 +184,7 @@ final class AppViewModel: ObservableObject {
         currentSession = nil
         sessionData = nil
         clearCanvas()
-        isBusy = true
+        beginBusy()
         status = "Запрашиваю доступ к звуку…"
         chunker.reset()
 
@@ -222,7 +223,7 @@ final class AppViewModel: ObservableObject {
 
     private func stopRecording() async {
         guard let capture else { return }
-        isBusy = true
+        beginBusy()
         status = "Останавливаю захват…"
         await capture.stop()
         self.capture = nil
@@ -247,10 +248,10 @@ final class AppViewModel: ObservableObject {
             if let message = event["message"] as? String { status = message }
         case "model_ready":
             modelReady = true
-            isBusy = false
+            finishBusy()
             status = "Готово к локальной расшифровке"
         case "stream_started":
-            isBusy = false
+            finishBusy()
             isRecording = true
             status = selectedSource == .microphone ? "Слушаю микрофон…" : "Слушаю системный звук…"
         case "partial":
@@ -284,7 +285,7 @@ final class AppViewModel: ObservableObject {
             transcript = session.text
             elapsed = session.duration
             isRecording = false
-            isBusy = false
+            finishBusy()
             status = "Готово · \(formattedDuration(session.duration)) · \(session.model)"
         } catch {
             fail("Не удалось разобрать результат: \(error.localizedDescription)")
@@ -299,10 +300,22 @@ final class AppViewModel: ObservableObject {
         }
         canvasData = data
         canvasMarkdown = markdown ?? String(decoding: data, as: UTF8.self)
-        isBusy = false
+        finishBusy()
         isRecording = false
         workspaceTab = .canvas
         status = "Полотно построено · выводы связаны с исходными сегментами"
+    }
+
+    private func beginBusy() {
+        if busyStartedAt == nil {
+            busyStartedAt = Date()
+        }
+        isBusy = true
+    }
+
+    private func finishBusy() {
+        isBusy = false
+        busyStartedAt = nil
     }
 
     private func clearCanvas() {
@@ -317,7 +330,7 @@ final class AppViewModel: ObservableObject {
             Task { await activeCapture.stop() }
         }
         status = message
-        isBusy = false
+        finishBusy()
         isRecording = false
         if !backend.isRunning {
             modelReady = false

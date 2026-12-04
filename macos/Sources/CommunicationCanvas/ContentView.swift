@@ -8,6 +8,10 @@ struct ContentView: View {
             header
             Divider()
             controls
+            if model.isBusy {
+                Divider()
+                busyProgress
+            }
             Divider()
             workspaceView
             Divider()
@@ -35,9 +39,6 @@ struct ContentView: View {
                 Label(formattedElapsed, systemImage: "record.circle")
                     .foregroundStyle(.red)
                     .monospacedDigit()
-            } else if model.isBusy {
-                ProgressView()
-                    .controlSize(.small)
             }
         }
         .padding(20)
@@ -103,6 +104,44 @@ struct ContentView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
+    }
+
+    private var busyProgress: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "waveform")
+                .font(.title2)
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(model.status)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    TimelineView(.periodic(from: model.busyStartedAt ?? Date(), by: 1)) { timeline in
+                        Text("Прошло: \(formattedBusyElapsed(at: timeline.date))")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Процесс выполняется")
+
+                Text(model.modelReady
+                     ? "Обработка идёт. Длинные файлы могут требовать заметного времени — не закрывайте приложение."
+                     : "При первом запуске скачивается и загружается модель — не закрывайте приложение.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .background(Color.accentColor.opacity(0.06))
     }
 
     private var workspaceView: some View {
@@ -210,6 +249,15 @@ struct ContentView: View {
 
     private var formattedElapsed: String {
         let seconds = max(0, Int(model.elapsed))
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private func formattedBusyElapsed(at date: Date) -> String {
+        guard let startedAt = model.busyStartedAt else { return "00:00" }
+        let seconds = max(0, Int(date.timeIntervalSince(startedAt)))
+        if seconds >= 3600 {
+            return String(format: "%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60)
+        }
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 }
