@@ -1,14 +1,19 @@
 import json
 
 import pytest
-
 from canvas_transcriber.discussion import (
     CANVAS_SCHEMA,
     build_discussion_canvas,
     build_rule_canvas,
     canvas_to_markdown,
 )
-from canvas_transcriber.models import Segment, TranscriptionSession, Word, session_from_dict
+from canvas_transcriber.models import (
+    Segment,
+    Speaker,
+    TranscriptionSession,
+    Word,
+    session_from_dict,
+)
 from canvas_transcriber.ollama import enrich_with_ollama
 
 
@@ -148,3 +153,32 @@ def test_auto_backend_has_working_offline_fallback(monkeypatch):
     canvas = build_discussion_canvas(meeting_session(), backend="auto")
     assert canvas.analyzer["backend"] == "rules"
     assert any("test offline" in warning for warning in canvas.warnings)
+
+
+def test_canvas_preserves_speaker_names_in_segments_and_evidence():
+    session = TranscriptionSession(
+        id="speaker-test",
+        source={"kind": "test"},
+        model="fake",
+        text="Договорились проверить запись.",
+        duration=2.0,
+        segments=[Segment(
+            text="Договорились проверить запись.",
+            start=0.0,
+            end=2.0,
+            speaker_id="speaker-00",
+        )],
+        speakers=[Speaker(id="speaker-00", name="Анна")],
+    )
+
+    canvas = build_rule_canvas(session)
+
+    assert canvas.speakers == [{"id": "speaker-00", "name": "Анна"}]
+    assert canvas.segments[0]["speaker_id"] == "speaker-00"
+    assert canvas.segments[0]["speaker_name"] == "Анна"
+    decision = next(item for item in canvas.items if item["kind"] == "decision")
+    assert decision["evidence"][0]["speaker_name"] == "Анна"
+    assert "говорящий: Анна" in canvas_to_markdown(canvas)
+    assert not any("Говорящие не разделены" in warning for warning in canvas.warnings)
+    assert not any("Без диаризации" in item for item in canvas.awareness_board["limitations"])
+    canvas.validate()
