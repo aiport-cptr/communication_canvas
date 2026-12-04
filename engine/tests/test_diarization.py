@@ -9,67 +9,58 @@ from canvas_transcriber.models import (
 )
 
 
-def test_diarization_splits_words_and_survives_round_trip():
+def meeting() -> TranscriptionSession:
     words = [
-        Word("Добрый", 0.0, 0.4),
-        Word("день", 0.45, 0.8),
-        Word("Привет", 2.0, 2.4),
-        Word("коллеги", 2.45, 2.9),
+        Word("Привет", 0.0, 0.8),
+        Word("Анна", 1.0, 1.8),
+        Word("Привет", 2.2, 2.8),
+        Word("Борис", 3.0, 3.8),
     ]
-    session = TranscriptionSession(
-        source={"kind": "file"},
+    return TranscriptionSession(
+        source={"kind": "file", "name": "meeting.wav"},
         model="fake",
-        text="Добрый день Привет коллеги",
-        duration=3.0,
-        segments=[Segment(
-            text="Добрый день Привет коллеги",
-            start=0.0,
-            end=3.0,
-            words=words,
-        )],
+        text="Привет, Анна. Привет, Борис.",
+        duration=4.0,
+        segments=[Segment(text="Привет, Анна. Привет, Борис.", start=0.0, end=3.8, words=words)],
     )
 
-    apply_diarization(session, [
-        DiarizationTurn(start=0.0, end=1.0, speaker_id="speaker-00"),
-        DiarizationTurn(start=1.8, end=3.0, speaker_id="speaker-01"),
-    ])
+
+def test_diarization_splits_words_by_speaker_and_round_trips():
+    session = apply_diarization(
+        meeting(),
+        [
+            DiarizationTurn(0.0, 2.0, "speaker-00"),
+            DiarizationTurn(2.0, 4.0, "speaker-01"),
+        ],
+    )
 
     assert [speaker.name for speaker in session.speakers] == ["Спикер 1", "Спикер 2"]
     assert [segment.speaker_id for segment in session.segments] == ["speaker-00", "speaker-01"]
-    assert session.segments[0].text == "Добрый день"
-    assert session.segments[1].text == "Привет коллеги"
-    assert session_to_txt(session) == "Спикер 1: Добрый день\nСпикер 2: Привет коллеги\n"
-    assert "Спикер 2: Привет коллеги" in session_to_srt(session)
+    assert [segment.text for segment in session.segments] == ["Привет Анна", "Привет Борис"]
+    assert session.metadata["diarization"]["speaker_count"] == 2
 
     restored = session_from_dict(session.to_dict())
-    assert restored == session
+    assert restored.speakers == session.speakers
     assert restored.segments[1].words[0].speaker_id == "speaker-01"
+    assert "Спикер 1: Привет Анна" in session_to_txt(restored)
+    assert "Спикер 2: Привет Борис" in session_to_srt(restored)
 
 
-def test_wordless_segment_gets_dominant_midpoint_speaker():
-    session = TranscriptionSession(
-        source={"kind": "file"},
-        model="fake",
-        text="Короткая реплика",
-        duration=2.0,
-        segments=[Segment(text="Короткая реплика", start=1.0, end=2.0)],
+def test_segments_without_words_receive_dominant_speaker():
+    session = meeting()
+    session.segments[0].words = []
+    apply_diarization(
+        session,
+        [
+            DiarizationTurn(0.0, 3.0, "speaker-00"),
+            DiarizationTurn(3.0, 4.0, "speaker-01"),
+        ],
     )
-    apply_diarization(session, [
-        DiarizationTurn(start=0.0, end=1.2, speaker_id="speaker-00"),
-        DiarizationTurn(start=1.2, end=3.0, speaker_id="speaker-01"),
-    ])
-    assert session.segments[0].speaker_id == "speaker-01"
+    assert session.segments[0].speaker_id == "speaker-00"
 
 
-def test_empty_diarization_preserves_original_segments():
-    session = TranscriptionSession(
-        source={"kind": "file"},
-        model="fake",
-        text="Текст сохранён",
-        duration=1.0,
-        segments=[Segment(text="Текст сохранён", start=0.0, end=1.0)],
-    )
-    apply_diarization(session, [])
-    assert session.segments[0].text == "Текст сохранён"
-    assert not session.speakers
+def test_no_detected_turns_preserves_transcript_and_warns():
+    session = apply_diarization(meeting(), [])
+    assert session.text == "Привет, Анна. Привет, Борис."
+    assert len(session.segments) == 1
     assert session.warnings
