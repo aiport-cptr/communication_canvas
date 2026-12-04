@@ -10,7 +10,7 @@ struct CommunicationCanvasApp: App {
                 .environmentObject(model)
                 .onAppear { model.start() }
         }
-        .defaultSize(width: 900, height: 680)
+        .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
     }
 }

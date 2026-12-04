@@ -1,6 +1,50 @@
 import Foundation
 
-struct TranscriptLibrary {
+/// Stores transcript JSON documents locally; original audio is never copied.
+final class TranscriptLibrary {
+    private let manager = FileManager.default
+    private let directory: URL
+
+    init() {
+        let root = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        directory = root.appendingPathComponent("CommunicationCanvas/Transcripts", isDirectory: true)
+    }
+
+    func load() -> [TranscriptSession] {
+        try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let files = (try? manager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        let decoder = Self.decoder()
+        return files.compactMap { url in
+            guard url.pathExtension == "json",
+                  let data = try? Data(contentsOf: url),
+                  let session = try? decoder.decode(TranscriptSession.self, from: data) else {
+                return nil
+            }
+            return session
+        }.sorted(by: Self.newestFirst)
+    }
+
+    @discardableResult
+    func save(_ session: TranscriptSession, originalData: Data? = nil) throws -> Data {
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data: Data
+        if let originalData {
+            data = originalData
+        } else {
+            data = try Self.encoder().encode(session)
+        }
+        try data.write(to: file(for: session.id), options: .atomic)
+        return data
+    }
+
+    func delete(_ session: TranscriptSession) throws {
+        try manager.removeItem(at: file(for: session.id))
+    }
+
     static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -8,37 +52,21 @@ struct TranscriptLibrary {
         return encoder
     }
 
-    private var directory: URL {
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return root.appendingPathComponent("CommunicationCanvas/Transcripts", isDirectory: true)
-    }
-
-    func load() -> [TranscriptSession] {
+    static func decoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: nil
-        ) else { return [] }
-        return files.filter { $0.pathExtension == "json" }.compactMap { url in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? decoder.decode(TranscriptSession.self, from: data)
-        }.sorted { $0.createdAt > $1.createdAt }
+        return decoder
     }
 
-    @discardableResult
-    func save(_ session: TranscriptSession, originalData: Data? = nil) throws -> Data {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let data: Data
-        if let originalData {
-            data = originalData
-        } else {
-            data = try Self.encoder().encode(session)
+    private func file(for id: String) -> URL {
+        let safeID = id.replacingOccurrences(of: "/", with: "_")
+        return directory.appendingPathComponent("\(safeID).json")
+    }
+
+    private static func newestFirst(_ left: TranscriptSession, _ right: TranscriptSession) -> Bool {
+        if left.createdAt == right.createdAt {
+            return left.id < right.id
         }
-        try data.write(to: directory.appendingPathComponent("\(session.id).json"), options: .atomic)
-        return data
-    }
-
-    func delete(_ session: TranscriptSession) throws {
-        try FileManager.default.removeItem(at: directory.appendingPathComponent("\(session.id).json"))
+        return left.createdAt > right.createdAt
     }
 }

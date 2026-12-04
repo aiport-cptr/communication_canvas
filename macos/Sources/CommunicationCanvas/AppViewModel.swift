@@ -1,143 +1,101 @@
+import AVFoundation
+import AppKit
 import Combine
 import Foundation
-import SwiftUI
-import UniformTypeIdentifiers
 
 @MainActor
 final class AppViewModel: ObservableObject {
-    @Published var status = "Запускаю локальный движок…"
-    @Published var isModelReady = false
-    @Published var isBusy = false
-    @Published var isRecording = false
-    @Published var captureMode: CaptureMode = .microphone
-    @Published var partialText = ""
-    @Published var currentSession: TranscriptSession?
-    @Published var currentCanvas: DiscussionCanvas?
-    @Published var canvasMarkdown = ""
-    @Published var selectedTab = 0
-    @Published var errorMessage: String?
-    @Published var showError = false
-    @Published var engineVersion = ""
-    @Published var recordingStartedAt: Date?
-    @Published var receivedSeconds: Double = 0
-    @Published var inputPeak: Double = 0
-    @Published var inputDB: Double = -100
-    @Published var history: [TranscriptSession] = []
-    @Published var diarizeFiles = false
-    @Published var processingProgress: Double?
-    private let backend = BackendProcess()
-    private let microphone = MicrophoneCapture()
-    private let systemAudio = SystemAudioCapture()
-    private let library = TranscriptLibrary()
-    private var sessionData: Data?
+    enum CaptureSource: String, CaseIterable, Identifiable {
+        case microphone
+        case systemAudio
 
-    enum CaptureMode: String, CaseIterable, Identifiable {
-        case microphone = "Микрофон"
-        case system = "Системный звук"
         var id: String { rawValue }
-    }
-
-    init() {
-        history = library.load()
-        backend.onEvent = { [weak self] event in self?.handle(event) }
-        backend.onFailure = { [weak self] message in
-            self?.isBusy = false
-            self?.isRecording = false
-            self?.microphone.stop()
-            self?.systemAudio.stop()
-            self?.fail(message)
+        var title: String {
+            switch self {
+            case .microphone: return "Микрофон"
+            case .systemAudio: return "Системный звук"
+            }
         }
-        Task {
-            do {
-                try backend.start()
-                try await Task.sleep(for: .milliseconds(200))
-                backend.send(["command": "ping", "id": UUID().uuidString])
-            } catch {
-                fail("Не удалось запустить Python-движок. Выполните macos/Scripts/setup.sh. \(error.localizedDescription)")
+
+        var documentKind: String {
+            switch self {
+            case .microphone: return "microphone"
+            case .systemAudio: return "system_audio"
             }
         }
     }
 
-    func loadModel() {
-        guard !isBusy else { return }
-        beginBusy()
-        status = "Загружаю GigaAM. При первом запуске скачивается модель…"
-        backend.send(["command": "load_model"])
+    enum ExportFormat {
+        case json, txt, srt
     }
 
-    func chooseFile() {
-        guard !isBusy, !isRecording else { return }
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = "Выберите аудио- или видеофайл с речью"
-        if panel.runModal() == .OK, let url = panel.url { transcribe(url) }
+    enum CanvasExportFormat {
+        case json, markdown
     }
 
-    func transcribe(_ url: URL) {
-        beginBusy()
-        currentCanvas = nil
-        canvasMarkdown = ""
-        status = diarizeFiles
-            ? "Расшифровываю файл, затем разделю голоса. Длинные записи требуют времени…"
-            : "Расшифровываю файл. Длинные записи требуют времени…"
-        partialText = ""
-        backend.send([
-            "command": "transcribe_file",
-            "path": url.path,
-            "diarize": diarizeFiles
-        ])
+    enum WorkspaceTab: String, CaseIterable, Identifiable {
+        case transcript
+        case canvas
+
+        var id: String { rawValue }
+        var title: String { self == .transcript ? "Расшифровка" : "Полотно" }
+    }
+
+    @Published var transcript = ""
+    @Published var status = "Запускаю локальный движок…"
+    @Published var isBusy = true
+    @Published private(set) var busyStartedAt: Date? = Date()
+    @Published var isRecording = false
+    @Published var modelReady = false
+    @Published var selectedSource: CaptureSource = .microphone
+    @Published var futureContext = 320
+    @Published var elapsed: Double = 0
+    @Published var inputPeak: Double = 0
+    @Published var inputDB: Double = -100
+    @Published var currentSession: TranscriptSession?
+    @Published var history: [TranscriptSession] = []
+    @Published var diarizeFiles = false
+    @Published var processingProgress: Double?
+    @Published var canvasMarkdown = ""
+    @Published var workspaceTab: WorkspaceTab = .transcript
+
+    private let backend = LocalBackend()
+    private let library = TranscriptLibrary()
+    private let chunker = PCMChunker()
+    private var capture: AudioCapturing?
+    private var sessionData: Data?
+    private var canvasData: Data?
+    private var didStart = false
+
+    var hasCanvas: Bool { canvasData != nil }
+
+    init() {
+        history = library.load()
+        backend.onEvent = { [weak self] event in
+            DispatchQueue.main.async {
+                self?.handle(event)
+            }
+        }
+    }
+
+    func start() {
+        guard !didStart else { return }
+        didStart = true
+        do {
+            try backend.start()
+        } catch {
+            fail(error.localizedDescription)
+        }
     }
 
     func toggleRecording() {
-        if isRecording {
-            stopRecording()
-        } else {
-            startRecording()
+        Task {
+            if isRecording {
+                await stopRecording()
+            } else {
+                await startRecording()
+            }
         }
-    }
-
-    func startRecording() {
-        guard isModelReady, !isBusy else {
-            if !isModelReady { loadModel() }
-            return
-        }
-        errorMessage = nil
-        partialText = ""
-        currentSession = nil
-        sessionData = nil
-        currentCanvas = nil
-        receivedSeconds = 0
-        inputPeak = 0
-        inputDB = -100
-        recordingStartedAt = Date()
-        isRecording = true
-        status = captureMode == .microphone
-            ? "Идёт запись микрофона. Говорите; паузы помогают сегментации…"
-            : "Выберите окно или экран. Звук записи будет отправлен в GigaAM…"
-        let source: [String: Any] = captureMode == .microphone
-            ? ["kind": "microphone", "name": "Микрофон"]
-            : ["kind": "system-audio", "name": "Системный звук"]
-        backend.send(["command": "start_stream", "source": source])
-    }
-
-    func stopRecording() {
-        guard isRecording else { return }
-        isRecording = false
-        isBusy = true
-        status = "Завершаю распознавание последних фрагментов…"
-        backend.send(["command": "stop_stream"])
-    }
-
-    func cancelRecording() {
-        guard isRecording else { return }
-        microphone.stop()
-        systemAudio.stop()
-        isRecording = false
-        isBusy = false
-        recordingStartedAt = nil
-        status = "Запись отменена"
-        backend.send(["command": "cancel_stream"])
     }
 
     func buildCanvas() {
@@ -156,250 +114,343 @@ final class AppViewModel: ObservableObject {
             }
             beginBusy()
             status = "Строю полотно обсуждения…"
-            backend.send([
-                "command": "build_canvas",
-                "backend": "auto",
-                "session": payload
-            ])
+            backend.send(["command": "build_canvas", "backend": "auto", "session": payload])
         } catch {
             fail("Не удалось подготовить расшифровку для полотна: \(error.localizedDescription)")
+        }
+    }
+
+    func chooseAndTranscribeFile() {
+        guard modelReady, !isBusy, !isRecording else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Выберите аудио- или видеофайл"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedFileTypes = ["wav", "mp3", "m4a", "aac", "flac", "ogg", "mp4", "mov", "mkv", "webm"]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        transcript = ""
+        elapsed = 0
+        inputPeak = 0
+        inputDB = -100
+        currentSession = nil
+        sessionData = nil
+        clearCanvas()
+        beginBusy()
+        status = "Расшифровываю \(url.lastPathComponent)…"
+        backend.send([
+            "command": "transcribe_file",
+            "path": url.path,
+            "diarize": diarizeFiles
+        ])
+    }
+
+    func export(_ format: ExportFormat) {
+        guard let session = currentSession else { return }
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        let extensionName: String
+        switch format {
+        case .json: extensionName = "json"
+        case .txt: extensionName = "txt"
+        case .srt: extensionName = "srt"
+        }
+        panel.nameFieldStringValue = "Расшифровка.\(extensionName)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            switch format {
+            case .json:
+                let data: Data
+                if let sessionData {
+                    data = sessionData
+                } else {
+                    data = try TranscriptLibrary.encoder().encode(session)
+                }
+                try data.write(to: url, options: .atomic)
+            case .txt:
+                try TranscriptExport.plainText(session).write(to: url, atomically: true, encoding: .utf8)
+            case .srt:
+                try TranscriptExport.srt(session).write(to: url, atomically: true, encoding: .utf8)
+            }
+            status = "Сохранено: \(url.lastPathComponent)"
+        } catch {
+            fail("Не удалось сохранить файл: \(error.localizedDescription)")
+        }
+    }
+
+    func exportCanvas(_ format: CanvasExportFormat) {
+        guard let canvasData else { return }
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        let extensionName = format == .json ? "json" : "md"
+        panel.nameFieldStringValue = "Полотно обсуждения.\(extensionName)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            switch format {
+            case .json:
+                try canvasData.write(to: url, options: .atomic)
+            case .markdown:
+                try canvasMarkdown.write(to: url, atomically: true, encoding: .utf8)
+            }
+            status = "Полотно сохранено: \(url.lastPathComponent)"
+        } catch {
+            fail("Не удалось сохранить полотно: \(error.localizedDescription)")
         }
     }
 
     func selectSession(_ session: TranscriptSession) {
         guard !isBusy, !isRecording else { return }
         currentSession = session
-        sessionData = nil
-        currentCanvas = nil
-        canvasMarkdown = ""
-        partialText = session.text
-        status = "Открыта сохранённая расшифровка; повторное распознавание не нужно"
-        selectedTab = 0
+        transcript = session.text
+        elapsed = session.duration
+        sessionData = try? TranscriptLibrary.encoder().encode(session)
+        clearCanvas()
+        status = "Открыта сохранённая расшифровка · \(sourceName(session))"
     }
 
     func deleteSession(_ session: TranscriptSession) {
+        guard !isBusy, !isRecording else { return }
         do {
             try library.delete(session)
             history = library.load()
             if currentSession?.id == session.id {
                 currentSession = nil
                 sessionData = nil
-                currentCanvas = nil
-                partialText = ""
+                transcript = ""
+                elapsed = 0
+                clearCanvas()
+                status = "Расшифровка удалена из локальной истории"
             }
         } catch {
             fail("Не удалось удалить расшифровку: \(error.localizedDescription)")
         }
     }
 
-    func renameSpeaker(_ speaker: TranscriptSpeaker, name: String) {
-        guard var session = currentSession else { return }
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if var speakers = session.speakers,
-           let index = speakers.firstIndex(where: { $0.id == speaker.id }) {
-            speakers[index].name = trimmed
-            session.speakers = speakers
-        }
-        currentSession = session
+    func renameSpeaker(_ speakerId: String, to name: String) {
+        guard var session = currentSession,
+              let index = session.speakers?.firstIndex(where: { $0.id == speakerId }) else { return }
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.speakers?[index].name = cleaned.isEmpty ? speakerId : cleaned
         do {
-            sessionData = try library.save(session)
+            let data = try library.save(session)
+            currentSession = session
+            sessionData = data
             history = library.load()
+            status = "Имя спикера сохранено"
         } catch {
-            fail("Имя изменено на экране, но не сохранено: \(error.localizedDescription)")
+            fail("Не удалось сохранить имя спикера: \(error.localizedDescription)")
         }
     }
 
-    func copyTranscript() {
-        guard let session = currentSession else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(session.plainText(timestamps: true), forType: .string)
-        status = "Расшифровка с таймкодами скопирована"
+    func shutdown() {
+        backend.stop()
     }
 
-    func copyCanvas() {
-        guard !canvasMarkdown.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(canvasMarkdown, forType: .string)
-        status = "Полотно в Markdown скопировано"
-    }
+    private func startRecording() async {
+        guard modelReady, !isBusy, !isRecording else { return }
+        if selectedSource == .microphone, !(await requestMicrophoneAccess()) {
+            fail(AudioCaptureError.microphoneDenied.localizedDescription)
+            return
+        }
+        transcript = ""
+        elapsed = 0
+        inputPeak = 0
+        inputDB = -100
+        currentSession = nil
+        sessionData = nil
+        clearCanvas()
+        beginBusy()
+        status = "Запрашиваю доступ к звуку…"
+        chunker.reset()
 
-    func exportJSON() {
-        guard let session = currentSession else { return }
-        save(data: sessionData ?? Data(), name: "\(safeName(session.displayName)).json", type: .json)
-    }
+        let source: [String: String] = ["kind": selectedSource.documentKind]
+        backend.send([
+            "command": "start_stream",
+            "source": source,
+            "future_context_ms": futureContext
+        ])
 
-    func exportTXT() {
-        guard let session = currentSession else { return }
-        save(data: Data(session.plainText(timestamps: true).utf8), name: "\(safeName(session.displayName)).txt", type: .plainText)
-    }
-
-    func exportSRT() {
-        guard let session = currentSession else { return }
-        save(data: Data(session.srt().utf8), name: "\(safeName(session.displayName)).srt", type: .srt)
-    }
-
-    func exportCanvasJSON() {
-        guard let canvas = currentCanvas else { return }
+        let capture: AudioCapturing = selectedSource == .microphone
+            ? MicrophoneCapture()
+            : SystemAudioCapture()
+        self.capture = capture
+        let backend = self.backend
+        let chunker = self.chunker
         do {
-            let encoder = JSONEncoder()
-            encoder.keyEncodingStrategy = .convertToSnakeCase
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            save(data: try encoder.encode(canvas), name: "discussion-canvas.json", type: .json)
-        } catch { fail(error.localizedDescription) }
+            try await capture.start(onAudio: { data in
+                for packet in chunker.append(data) {
+                    backend.send([
+                        "command": "audio",
+                        "audio_base64": packet.base64EncodedString()
+                    ])
+                }
+            }, onError: { [weak self] message in
+                DispatchQueue.main.async {
+                    self?.fail("Захват звука остановлен: \(message)")
+                }
+            })
+        } catch {
+            backend.send(["command": "cancel_stream"])
+            self.capture = nil
+            fail(error.localizedDescription)
+        }
     }
 
-    func exportCanvasMarkdown() {
-        guard !canvasMarkdown.isEmpty else { return }
-        save(data: Data(canvasMarkdown.utf8), name: "discussion-canvas.md", type: .plainText)
-    }
-
-    private func beginBusy() {
-        isBusy = true
-        processingProgress = nil
-        errorMessage = nil
+    private func stopRecording() async {
+        guard let capture else { return }
+        beginBusy()
+        status = "Останавливаю захват…"
+        await capture.stop()
+        self.capture = nil
+        isRecording = false
+        if let remainder = chunker.flush() {
+            backend.send([
+                "command": "audio",
+                "audio_base64": remainder.base64EncodedString()
+            ])
+        }
+        backend.send(["command": "stop_stream"])
+        status = "Завершаю распознавание…"
     }
 
     private func handle(_ event: [String: Any]) {
         guard let type = event["type"] as? String else { return }
         switch type {
         case "ready":
-            engineVersion = event["version"] as? String ?? ""
-            status = "Локальный движок готов. Загрузите модель или выберите файл."
-        case "pong":
-            engineVersion = event["version"] as? String ?? engineVersion
+            status = "Загружаю GigaAM. При первом запуске потребуется скачать модель…"
+            backend.send(["command": "load_model"])
         case "status":
-            status = event["message"] as? String ?? status
-        case "model_ready":
-            isBusy = false
-            isModelReady = true
-            status = "GigaAM готова. Всё распознавание выполняется на этом Mac."
-        case "stream_started":
-            isRecording = true
-            if captureMode == .microphone {
-                Task {
-                    do {
-                        try await microphone.start { [weak self] data in
-                            self?.backend.send(["command": "audio", "audio_base64": data.base64EncodedString()])
-                        }
-                    } catch { self.captureFailed(error) }
-                }
-            } else {
-                Task {
-                    do {
-                        try await systemAudio.start { [weak self] data in
-                            self?.backend.send(["command": "audio", "audio_base64": data.base64EncodedString()])
-                        }
-                    } catch { self.captureFailed(error) }
-                }
-            }
-        case "audio_progress":
-            receivedSeconds = event["received_seconds"] as? Double ?? receivedSeconds
-            inputPeak = event["input_peak"] as? Double ?? 0
-            inputDB = event["input_db"] as? Double ?? -100
-        case "partial":
-            let full = event["full_text"] as? String ?? ""
-            if !full.isEmpty { partialText = full }
-        case "session":
-            guard let payload = event["session"] else { return }
-            do {
-                let data = try JSONSerialization.data(withJSONObject: payload)
-                let decoder = JSONDecoder()
-                decoder.keyDecodingStrategy = .convertFromSnakeCase
-                receiveSession(try decoder.decode(TranscriptSession.self, from: data), originalData: data)
-            } catch { fail("Не удалось прочитать результат: \(error.localizedDescription)") }
-        case "warning":
-            status = event["message"] as? String ?? status
+            if let message = event["message"] as? String { status = message }
         case "progress":
-            processingProgress = event["value"] as? Double
-            if let value = processingProgress {
-                status = "Разделяю голоса: \(Int(value * 100))%"
+            if let value = event["value"] as? Double {
+                processingProgress = min(1, max(0, value))
             }
+        case "warning":
+            if let message = event["message"] as? String { status = message }
+        case "model_ready":
+            modelReady = true
+            finishBusy()
+            status = "Готово к локальной расшифровке"
+        case "stream_started":
+            finishBusy()
+            isRecording = true
+            status = selectedSource == .microphone ? "Слушаю микрофон…" : "Слушаю системный звук…"
+        case "audio_progress":
+            if let seconds = event["received_seconds"] as? Double { elapsed = seconds }
+            if let peak = event["input_peak"] as? Double { inputPeak = peak }
+            if let decibels = event["input_db"] as? Double { inputDB = decibels }
+        case "partial":
+            if let fullText = event["full_text"] as? String { transcript = fullText }
+            if let seconds = event["received_seconds"] as? Double { elapsed = seconds }
+        case "session":
+            receiveSession(event["session"])
         case "canvas":
-            guard let payload = event["canvas"] else { return }
-            do {
-                let data = try JSONSerialization.data(withJSONObject: payload)
-                let decoder = JSONDecoder()
-                decoder.keyDecodingStrategy = .convertFromSnakeCase
-                currentCanvas = try decoder.decode(DiscussionCanvas.self, from: data)
-                canvasMarkdown = event["markdown"] as? String ?? ""
-                isBusy = false
-                processingProgress = nil
-                selectedTab = 1
-                status = "Полотно построено локально; выводы связаны с исходными репликами."
-            } catch { fail("Не удалось прочитать полотно: \(error.localizedDescription)") }
+            receiveCanvas(event["canvas"], markdown: event["markdown"] as? String)
         case "error":
-            isRecording = false
-            microphone.stop()
-            systemAudio.stop()
-            fail(event["message"] as? String ?? "Неизвестная ошибка движка")
+            fail((event["message"] as? String) ?? "Неизвестная ошибка локального движка")
+        case "stream_cancelled", "pong", "bye":
+            break
         default:
             break
         }
     }
 
-    private func receiveSession(_ session: TranscriptSession, originalData: Data) {
-        isBusy = false
-        isRecording = false
-        microphone.stop()
-        systemAudio.stop()
-        recordingStartedAt = nil
-        currentSession = session
-        currentCanvas = nil
-        canvasMarkdown = ""
-        partialText = session.text
-        selectedTab = 0
+    private func receiveSession(_ value: Any?) {
+        guard let value,
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) else {
+            fail("Не удалось прочитать результат расшифровки")
+            return
+        }
         do {
-            sessionData = try library.save(session, originalData: originalData)
-            history = library.load()
-            status = "Расшифровка готова и сохранена в истории."
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let session = try decoder.decode(TranscriptSession.self, from: data)
+            currentSession = session
+            transcript = session.text
+            elapsed = session.duration
+            isRecording = false
+            var persistenceWarning = ""
+            do {
+                sessionData = try library.save(session, originalData: data)
+                history = library.load()
+            } catch {
+                sessionData = data
+                persistenceWarning = " · не сохранено в истории"
+            }
+            finishBusy()
+            let warning = session.warnings?.isEmpty == false ? " · есть предупреждение" : ""
+            status = "Готово · \(formattedDuration(session.duration)) · \(session.model)\(warning)\(persistenceWarning)"
         } catch {
-            sessionData = originalData
-            status = "Расшифровка готова, но история недоступна: \(error.localizedDescription)"
+            fail("Не удалось разобрать результат: \(error.localizedDescription)")
         }
     }
 
-    private func captureFailed(_ error: Error) {
-        microphone.stop()
-        systemAudio.stop()
+    private func receiveCanvas(_ value: Any?, markdown: String?) {
+        guard let value,
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) else {
+            fail("Не удалось прочитать полотно обсуждения")
+            return
+        }
+        canvasData = data
+        canvasMarkdown = markdown ?? String(decoding: data, as: UTF8.self)
+        finishBusy()
         isRecording = false
+        workspaceTab = .canvas
+        status = "Полотно построено · выводы связаны с исходными сегментами"
+    }
+
+    private func beginBusy() {
+        if busyStartedAt == nil {
+            busyStartedAt = Date()
+        }
+        processingProgress = nil
+        isBusy = true
+    }
+
+    private func finishBusy() {
         isBusy = false
-        backend.send(["command": "cancel_stream"])
-        fail("Захват звука остановлен: \(error.localizedDescription)")
+        busyStartedAt = nil
+        processingProgress = nil
     }
 
-    private func save(data: Data, name: String, type: UTType) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = name
-        panel.allowedContentTypes = [type]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            if data.isEmpty, let session = currentSession {
-                let encoder = JSONEncoder()
-                encoder.keyEncodingStrategy = .convertToSnakeCase
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                try encoder.encode(session).write(to: url)
-            } else {
-                try data.write(to: url)
-            }
-            status = "Файл сохранён: \(url.lastPathComponent)"
-        } catch { fail(error.localizedDescription) }
-    }
-
-    private func safeName(_ value: String) -> String {
-        value.replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-")
+    private func clearCanvas() {
+        canvasData = nil
+        canvasMarkdown = ""
+        workspaceTab = .transcript
     }
 
     private func fail(_ message: String) {
-        isBusy = false
-        processingProgress = nil
-        status = "Нужно вмешательство"
-        errorMessage = message
-        showError = true
+        if let activeCapture = capture {
+            capture = nil
+            Task { await activeCapture.stop() }
+        }
+        status = message
+        finishBusy()
+        isRecording = false
+        if !backend.isRunning {
+            modelReady = false
+        }
     }
-}
 
-private extension UTType {
-    static var srt: UTType { UTType(filenameExtension: "srt") ?? .plainText }
+    private func requestMicrophoneAccess() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return true
+        case .denied, .restricted: return false
+        case .notDetermined:
+            return await withCheckedContinuation { continuation in
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    continuation.resume(returning: granted)
+                }
+            }
+        @unknown default: return false
+        }
+    }
+
+    private func sourceName(_ session: TranscriptSession) -> String {
+        session.source["name"] ?? (session.source["kind"] == "microphone" ? "Микрофон" : "Запись звука")
+    }
+
+    private func formattedDuration(_ duration: Double) -> String {
+        let seconds = max(0, Int(duration.rounded()))
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
 }
