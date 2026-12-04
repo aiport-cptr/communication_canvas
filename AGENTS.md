@@ -1,71 +1,91 @@
-# Communication Canvas — agent guide
+# AGENTS.md
 
 ## Product direction
 
-A local-first Russian speech tool: native macOS app, GigaAM transcription, evidence-linked discussion canvas. Keep the original transcript immutable and separate source evidence from interpretation. Do not invent decisions, responsibilities, participants, emotions, or hidden thoughts.
+Communication Canvas is a local-first macOS transcription and discussion-analysis tool. GigaAM performs ASR; the discussion layer must remain evidence-linked and must not invent participants, thoughts, emotions, decisions, or consensus. Android and external agent integrations are later stages, not existing features.
 
-Current release line: **0.3.0**. Android, live-stream diarization, external agent APIs, model training, and local HTML integration are not implemented.
+Read `docs/STATUS.md` before changing behavior. Update it with every meaningful implementation or validation change, especially when a claimed fix has not been tested on real hardware.
 
-## Repository map
+## Architecture
 
-- `engine/src/canvas_transcriber/models.py`: `communication-canvas/transcript@1`, words/segments/speakers/warnings, JSON round trip, TXT/SRT.
-- `engine/src/canvas_transcriber/gigaam_engine.py`: GigaAM v4 long-form and streaming ASR, language hint, audio-level metrics.
-- `engine/src/canvas_transcriber/diarization.py`: sherpa-onnx offline file diarization and word/turn alignment.
-- `engine/src/canvas_transcriber/discussion.py`: `communication-canvas/discussion@1`, rule analysis, evidence validation, Markdown.
-- `engine/src/canvas_transcriber/ollama.py`: optional localhost-only semantic enrichment.
-- `engine/src/canvas_transcriber/service.py`: NDJSON protocol over stdin/stdout.
-- `macos/Sources/CommunicationCanvas`: SwiftUI app, audio capture, transcript library, exports.
-- `skills/communication-canvas-html`: standalone agent/CLI renderer for offline interactive HTML.
-- `docs/STATUS.md`: current release, verification evidence, and unresolved limitations. Update it with substantive changes.
+```text
+SwiftUI / AVAudioEngine / ScreenCaptureKit
+                │ newline-delimited JSON on stdin/stdout
+                ▼
+canvas_transcriber.service
+                │
+       ┌────────┴─────────┐
+       ▼                  ▼
+gigaam_engine.py     discussion.py / ollama.py
+       │                  │
+       ▼                  ▼
+transcript@1          discussion@1
+       │
+       └─ diarization.py for completed files
+```
 
-## Protocol and schema invariants
+- `engine/src/canvas_transcriber/models.py`: stable transcript dataclasses, JSON restoration, TXT/SRT export.
+- `gigaam_engine.py`: lazy GigaAM loading, file ASR, stateful streaming, audio level metrics.
+- `diarization.py`: local ONNX model download, FFmpeg decode, speaker turns, word/segment assignment.
+- `service.py`: per-request error containment and all app/engine events.
+- `discussion.py`: immutable transcript references, topics, items, transitions, interpretations, awareness hypotheses.
+- `macos/Sources/CommunicationCanvas`: native capture, backend transport, history, transcript and canvas UI.
+- `skills/communication-canvas-html`: standalone agent-facing HTML renderer; not yet integrated into macOS.
 
-Transport is newline-delimited JSON between Swift and `python -m canvas_transcriber.service`. Audio packets are base64-encoded little-endian mono float32 PCM at 16 kHz.
+## Protocol invariants
 
-- Send `audio_progress` for every accepted audio packet, even when ASR returns no text.
-- Preserve `session`, `partial`, `warning`, `progress`, `error`, and stream lifecycle event shapes.
-- `build_canvas` accepts a complete `session`; the native app sends the selected document so history cannot accidentally analyze a different cached session.
-- Transcript schema remains `transcript@1`: optional `speakers`, `warnings`, `speaker_id` are backward-compatible. Do not break loading of old JSON.
-- Canvas segment IDs remain stable (`segment-0001`, …). Evidence and transitions must reference existing segments/topics. Call `canvas.validate()`.
-- Keep source paths local metadata; never copy source audio into transcript history.
+- Transport is one JSON object per line. Audio is base64 little-endian mono float32 PCM at 16 kHz.
+- `audio` must emit `audio_progress` even when ASR returns no text. Otherwise the recording timer and input meter stall in silence.
+- `partial` is incremental; `full_text` is accumulated text. Do not treat a delta as the entire transcript.
+- `transcribe_file` emits a completed `session` even if optional diarization fails. Report the failure as `warning` and append it to `session.warnings`.
+- `build_canvas` may receive a full `session`; the macOS app always sends the selected history document. Do not silently analyze a different backend-cached session.
+- Every item and transition must reference known stable segment IDs. Preserve `segment-0001` ordering and evidence text.
+
+## Data compatibility
+
+- Keep `communication-canvas/transcript@1` backward compatible. Speaker fields and warnings are optional additions, not a schema migration.
+- Keep `communication-canvas/discussion@1` separate from the transcript. Analysis must not rewrite source text.
+- Preserve speaker IDs when renaming; only display names change.
+- Do not turn low-confidence representation-gap hypotheses into statements about individual minds.
 
 ## Privacy and security
 
-- ASR and diarization are local. Model downloads are explicit setup/runtime cache operations.
-- Ollama is restricted to loopback; do not weaken remote-endpoint validation.
-- Use certifi CA configuration; never disable TLS verification as a fix.
-- HTML user content goes into `textContent`, not HTML. Escape `</` as `<\/` inside embedded JSON.
-- Do not request or accept PATs/tokens in chat. Do not bypass GitHub OAuth scopes or other access controls.
+- Never request or accept PATs/tokens in chat and never commit credentials.
+- Do not bypass GitHub OAuth scopes or permissions. If an action is unavailable, report the limitation.
+- ASR and diarization run locally. Ollama is restricted to localhost; do not add remote analysis endpoints without an explicit product decision.
+- History stores JSON only. Do not copy original audio into Application Support.
+- Keep TLS verification enabled. Use the certifi CA bundle instead of disabling certificate checks.
+- HTML rendering must escape early closing script tags and insert all user content through text APIs, not HTML injection.
 
 ## Diarization notes
 
-The app currently diarizes files only. It uses sherpa-onnx, pyannote segmentation 3.0, and 3D-Speaker ERes2Net on CPU. Models cache under `~/.cache/communication-canvas/diarization` (override: `CANVAS_DIARIZATION_CACHE`).
+- Current support is file-only and CPU-only. Microphone/system streams are not diarized.
+- The official release path contains the typo `speaker-recongition-models`; do not “correct” the URL spelling.
+- Default cache: `~/.cache/communication-canvas/diarization`; override with `CANVAS_DIARIZATION_CACHE` for tests.
+- FFmpeg must produce mono 16 kHz float32 PCM before inference.
+- `num_speakers=-1` enables automatic clustering. Empty turns preserve the original segments and add a warning.
+- Progress must come from the inference callback. Never substitute a fake percentage.
 
-The release URL contains the upstream spelling `speaker-recongition-models`; do not “correct” that path. FFmpeg is required to decode input to 16 kHz mono float32. Diarization failure must preserve the completed ASR result and append a warning.
+## Required checks
 
-Automatic speaker labels are estimates, not identities. User-assigned names must survive JSON round trips and reach TXT, SRT, canvas segments, and evidence.
-
-## Required verification
-
-From `engine/` with test dependencies available:
-
-```bash
-PYTHONPATH=src python3 -m pytest -q
-python3 -m compileall -q src tests ../skills/communication-canvas-html/scripts
-ruff check src tests ../skills/communication-canvas-html/scripts
-```
-
-For macOS changes, run GitHub Actions on `macos-15` or a real Mac:
+Run from the repository root:
 
 ```bash
-bash macos/Scripts/package.sh
+PYTHONPATH=engine/src python3 -m pytest -q
+python3 -m ruff check engine skills/communication-canvas-html/scripts/render_canvas.py
+python3 -m compileall -q engine/src skills/communication-canvas-html/scripts
+
+cd macos && swift build
 ```
 
-For HTML changes, generate a real `discussion@1` example and check desktop/mobile layout, evidence interactions, filters, agents/awareness tabs, reduced motion, console errors, and closing-script injection. A successful fake ASR/ONNX test is not evidence of recognition quality on real speech.
+The normal Python suite uses fakes for GigaAM/Ollama and does not prove real ASR quality. A successful ONNX smoke test does not prove diarization accuracy on real meetings. State this distinction in `docs/STATUS.md` and user-facing claims.
 
-## Commit and handoff discipline
+For HTML changes, render a real `discussion@1` example and test topic/evidence clicks, transition markers, search, kind and speaker filters, reset, zoom/fit, agent and awareness tabs, console errors, mobile width, and reduced motion. The output must remain self-contained.
 
-- Keep `main` buildable; use focused commits and never delete remote-only workflow files when publishing selected paths.
-- Do not commit `.ruff_cache`, `__pycache__`, model files, generated app bundles, or test recordings.
-- Record meaningful behavior changes, tests, commit IDs, CI outcomes, and remaining real-device checks in `docs/STATUS.md`.
-- Preserve honest uncertainty: microphone quality and real-meeting diarization require user-device evidence even when unit tests and CI are green.
+## Commits and handoff
+
+- Keep engine, native UI, visualization, and documentation changes understandable from commit messages.
+- Bump the engine version for released behavior changes.
+- Let GitHub Actions compile Swift on macOS; inspect annotations and fix errors rather than weakening the build.
+- Before publishing, compare the remote `main` head with the expected base and do not overwrite others' work.
+- Record commit IDs and CI outcomes in `docs/STATUS.md` after release.
