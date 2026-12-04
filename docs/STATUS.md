@@ -57,10 +57,17 @@ Automated on 2026-12-05:
 - HTML: generated a real `discussion@1` example; exercised evidence, search, kind/speaker filters, reset, agents, awareness, transition markers, zoom/fit, mobile 390 px layout, reduced motion, and closing-script injection safety. Final browser console: zero errors.
 - Python `compileall` completed; Ruff reported `All checks passed` for the engine and renderer.
 
-Pending at the time of writing:
+## Publication and CI
 
-- New Swift history/speaker UI must compile in macOS CI.
-- End-to-end 0.3.0 release commit and CI identifiers must be recorded after publication.
+- Corrective implementation commits: `f0f36240a10c70cf233733683394e561c7ec88ce` (engine), `0ff4fd753798a27f368e0377dad3e13ef46a5eba` (diarization), and `d73d68c4a45384c4160d993853011cfd8198c947` (native UI).
+- Documentation, discussion alignment, and the browser-verified template were published in `7d145ee3ede1590297e4258ac8b65e32448badc6`, `56134f1b05f00cebec869aee6c2426475d0bef18`, and `0a5471100fac6488d5ee412b74e017341da72a7a` respectively.
+- Release source head: `0a5471100fac6488d5ee412b74e017341da72a7a`. All 37 shared files matched the tested local tree by Git blob hash; `.github/workflows/verify.yml` was the only intentional remote-only file.
+- The downloaded release archive passed all 19 Python tests, Ruff, and `compileall` independently of the local working tree.
+- GitHub Actions run `47415995315` at `d73d68c4a45384c4160d993853011cfd8198c947`: engine and macOS succeeded.
+- GitHub Actions run `47417359043` at `7d145ee3ede1590297e4258ac8b65e32448badc6`: engine and macOS succeeded.
+- GitHub Actions run `47418073960` at `56134f1b05f00cebec869aee6c2426475d0bef18`: engine and macOS succeeded.
+- GitHub Actions run `47418616595` at release source head `0a5471100fac6488d5ee412b74e017341da72a7a`: engine and macOS succeeded, including application packaging and ad-hoc signature verification.
+- Earlier failed or queued intermediate runs are superseded by these corrective commits. Real-device microphone and real-meeting diarization validation remain pending as documented below.
 
 ## Known limitations
 
