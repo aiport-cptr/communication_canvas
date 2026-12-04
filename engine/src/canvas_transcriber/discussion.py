@@ -344,33 +344,28 @@ def _build_interpretations(
             )),
             "confidence": 0.8,
         })
-    if open_actions:
-        facilitator_observations.append({
-            "statement": f"Остаются открытые действия: {len(open_actions)}; ответственные и сроки не выдумываются.",
-            "evidence_segment_ids": list(dict.fromkeys(
-                evidence["segment_id"] for item in open_actions for evidence in item["evidence"]
-            )),
-            "confidence": 0.72,
-        })
+    facilitator_observations.append({
+        "statement": f"Требуют дальнейшей работы вопросов: {len(open_questions)}; действий: {len(open_actions)}.",
+        "evidence_segment_ids": list(dict.fromkeys(
+            evidence["segment_id"]
+            for item in open_questions + open_actions
+            for evidence in item["evidence"]
+        )),
+        "confidence": 0.7,
+    })
 
-    continuity_observations = []
-    if unresolved or open_questions:
-        continuity_observations.append({
-            "statement": (
-                f"Незавершённых тем: {len(unresolved)}; открытых вопросов: {len(open_questions)}. "
-                "Это повод проверить исходные реплики, а не доказательство отсутствия устной договорённости."
-            ),
-            "evidence_segment_ids": list(dict.fromkeys(
-                segment_id
-                for topic in unresolved
-                for segment_id in topic["segment_ids"]
-            )),
-            "confidence": 0.66,
-        })
+    continuity_observations = [{
+        "statement": f"Обнаружено переходов между ветками: {len(transitions)}; незавершённых тем: {len(unresolved)}.",
+        "evidence_segment_ids": list(dict.fromkeys(
+            [transition["segment_id"] for transition in transitions]
+            + [segment_id for topic in unresolved for segment_id in topic["segment_ids"]]
+        )),
+        "confidence": 0.68,
+    }]
     returns = [transition for transition in transitions if transition["kind"] == "return"]
     if returns:
         continuity_observations.append({
-            "statement": f"Обнаружены явные возвраты к ранее затронутым веткам: {len(returns)}.",
+            "statement": f"Явных возвратов к ранее открытым веткам: {len(returns)}.",
             "evidence_segment_ids": [transition["segment_id"] for transition in returns],
             "confidence": 0.82,
         })
