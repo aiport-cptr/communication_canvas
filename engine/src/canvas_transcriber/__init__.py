@@ -1,6 +1,3 @@
-"""Local transcription engine for Communication Canvas."""
+"""Communication Canvas local transcription engine."""
 
-from .models import TranscriptionSession
-
-__all__ = ["TranscriptionSession"]
-__version__ = "0.2.1"
+__version__ = "0.3.0"
